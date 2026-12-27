@@ -434,11 +434,10 @@ internal fun HomeOverlays(
                 rowId = ov.rowId,
                 rowTitle = homeRow?.title,
                 isPinned = ov.tile.pinned,
-                // Moves stay among the pins: hopping past a recent app would pin it unasked.
                 canMoveLeft = indexInRow(ov.rowId, ov.tile.id) > 0,
-                // In a group every app can be moved past.
+                // Every app in Your apps or a group can be moved past.
                 canMoveRight = indexInRow(ov.rowId, ov.tile.id).let { at ->
-                    at >= 0 && homeRow?.tiles?.getOrNull(at + 1)?.let { next -> next.pinned || group != null } == true
+                    at >= 0 && homeRow?.tiles?.getOrNull(at + 1) != null && (ov.rowId == "apps" || group != null)
                 },
                 groupName = homeRow?.title.takeIf { group != null },
                 onGroups = { fromMenu(Overlay.AppGroups(ov.tile)) },

@@ -158,7 +158,7 @@ fn a_hidden_app_stays_in_all_apps_and_says_so() {
     assert!(!snap.all_apps.iter().find(|t| t.id == "app:tv.b").unwrap().hidden);
     let apps = snap.rows.iter().find(|r| r.id == "apps").unwrap();
     assert!(apps.tiles.iter().all(|t| t.id != "app:tv.a"));
-    assert_eq!(apps.tiles.last().unwrap().subtitle.as_deref(), Some("2 apps"));
+    assert_eq!(apps.tiles.iter().map(|t| t.id.as_str()).collect::<Vec<_>>(), vec!["app:tv.b"]);
 }
 
 #[test]

@@ -618,13 +618,11 @@ fn every_app_reaches_the_all_apps_screen() {
     let all: Vec<&str> = snap.all_apps.iter().map(|t| t.id.as_str()).collect();
     assert_eq!(all, ["app:tv.a", "app:tv.b"]);
     assert!(snap.rows.iter().all(|r| r.id != "allapps"));
-    // Your apps holds the recent few, banner apps first while nothing has been opened, and
-    // ends with the way to the rest.
+    // Your apps holds every non-hidden app A to Z, with no All apps tile.
     let apps = snap.rows.iter().find(|r| r.id == "apps").unwrap();
     let ids: Vec<&str> = apps.tiles.iter().map(|t| t.id.as_str()).collect();
-    assert_eq!(ids, ["app:tv.a", "app:tv.b", "control:allapps"]);
-    let last = apps.tiles.last().unwrap();
-    assert_eq!((last.title.as_str(), last.subtitle.as_deref(), last.action.as_str()), ("All apps", Some("2 apps"), "control:allapps"));
+    assert_eq!(ids, ["app:tv.a", "app:tv.b"]);
+    assert!(ids.iter().all(|id| *id != "control:allapps"));
 
     // A hidden app leaves Your apps but stays on the screen's list, marked hidden.
     core.command(crate::LayoutCommand::HideItem { id: "app:tv.b".into() });
@@ -1041,15 +1039,15 @@ fn the_way_to_all_apps_survives_an_empty_or_hidden_your_apps() {
     let core = crate::Core::open(test_config(dir.path()), Arc::new(Quiet)).unwrap();
     put_apps(&core, &[("tv.a", true), ("tv.b", false)]);
     rows_when(&core, |ids| ids.iter().any(|r| r == "apps"));
-    // Pins only, with nothing pinned: the row stands with just the All apps tile.
+    // Pins only (recent_apps = 0): Your apps still shows every non-hidden app with no All apps tile.
     core.command(crate::LayoutCommand::SetRecentApps { count: 0 });
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
     loop {
         let snap = core.snapshot();
         let apps = snap.rows.iter().find(|r| r.id == "apps");
-        if apps.is_some_and(|r| r.tiles.len() == 1) || std::time::Instant::now() > deadline {
+        if apps.is_some_and(|r| r.tiles.len() == 2) || std::time::Instant::now() > deadline {
             let row = apps.expect("Your apps row");
-            assert_eq!(row.tiles.iter().map(|t| t.id.as_str()).collect::<Vec<_>>(), ["control:allapps"]);
+            assert_eq!(row.tiles.iter().map(|t| t.id.as_str()).collect::<Vec<_>>(), ["app:tv.a", "app:tv.b"]);
             break;
         }
         std::thread::sleep(std::time::Duration::from_millis(15));

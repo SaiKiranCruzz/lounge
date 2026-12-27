@@ -99,7 +99,7 @@ fn things_of_one_name_keep_their_places_from_one_start_to_the_next() {
 }
 
 #[test]
-fn pinned_apps_come_first_then_recency() {
+fn pinned_apps_come_first_then_alphabetical() {
     let mut g = Graph::default();
     g.replace_source(
         "apps",
@@ -111,11 +111,11 @@ fn pinned_apps_come_first_then_recency() {
     );
     g.pin_app("c");
     let ids: Vec<&str> = g.your_apps().iter().map(|i| i.id.as_str()).collect();
-    assert_eq!(ids, vec!["app:c", "app:b", "app:a"]);
+    assert_eq!(ids, vec!["app:c", "app:a", "app:b"]);
 }
 
 #[test]
-fn your_apps_holds_the_pins_and_then_the_recent_few() {
+fn your_apps_includes_all_apps_and_games_without_recent_cap_or_duplicates() {
     let mut g = Graph::default();
     let mut apps: Vec<Item> = (0..6).map(|i| app(&format!("p{i}"), &format!("App {i}"), Some(100 - i as i64))).collect();
     let mut game = app("game", "A Game", Some(1000));
@@ -124,22 +124,21 @@ fn your_apps_holds_the_pins_and_then_the_recent_few() {
     let mut plain = Item::app("plain", "Main", "Aardvark");
     plain.last_used_ms = None;
     apps.push(plain);
+    let hidden = app("hidden", "Hidden App", Some(500));
+    apps.push(hidden);
+    g.hide("app:hidden");
     g.replace_source("apps", apps);
-    g.layout.recent_apps = 3;
-    g.pin_app("p5");
-    let ids: Vec<&str> = g.your_apps().iter().map(|i| i.id.as_str()).collect();
-    // The pin, then the three opened most recently; the game and the never-opened app wait.
-    assert_eq!(ids, vec!["app:p5", "app:p0", "app:p1", "app:p2"]);
-    assert_eq!(g.your_apps_counts(), (1, 3));
+    // Even with recent_apps = 0, every non-hidden app (including games) is shown.
     g.layout.recent_apps = 0;
-    assert_eq!(g.your_apps().len(), 1);
-    // Never opened: a banner app comes before a bare one with an earlier name.
-    g.layout.recent_apps = 10;
-    for it in g.items.values_mut() {
-        it.last_used_ms = None;
-    }
+    g.pin_app("p5");
+    g.layout.app_order.push("p5".into()); // duplicate should be ignored
     let ids: Vec<&str> = g.your_apps().iter().map(|i| i.id.as_str()).collect();
-    assert_eq!(ids.last(), Some(&"app:plain"));
+    assert_eq!(
+        ids,
+        vec!["app:p5", "app:game", "app:plain", "app:p0", "app:p1", "app:p2", "app:p3", "app:p4"]
+    );
+    assert_eq!(g.your_apps_counts(), (1, 7));
+    assert!(!ids.contains(&"app:hidden"));
 }
 
 #[test]
@@ -328,26 +327,110 @@ fn a_layout_saved_before_groups_still_reads() {
 }
 
 #[test]
-fn move_app_reorders_pins() {
+fn move_app_reorders_any_app_without_auto_pinning() {
     let mut g = Graph::default();
     g.replace_source("apps", vec![app("a", "A", None), app("b", "B", None), app("c", "C", None)]);
     g.pin_app("a");
     g.pin_app("b");
+    // Move unpinned "c" to the front; it must not become pinned.
     g.move_app("c", 0);
-    assert_eq!(g.layout.pinned_apps, vec!["c", "a", "b"]);
+    assert_eq!(g.layout.app_order, vec!["c", "a", "b"]);
+    assert_eq!(g.layout.pinned_apps, vec!["a", "b"]);
     g.move_app("a", 99);
-    assert_eq!(g.layout.pinned_apps, vec!["c", "b", "a"]);
+    assert_eq!(g.layout.app_order, vec!["c", "b", "a"]);
+    assert_eq!(g.layout.pinned_apps, vec!["a", "b"]);
+}
+
+#[test]
+fn app_order_persists_migrates_appends_new_and_handles_hidden_and_uninstall() {
+    // Legacy layout without app_order migrates pinned_apps on normalise.
+    let legacy = serde_json::json!({
+        "hidden": [],
+        "pinned_apps": ["b", "a"],
+        "row_order": [],
+        "stage_pins": []
+    });
+    let mut layout: Layout = serde_json::from_value(legacy).unwrap();
+    layout.normalise();
+    assert_eq!(layout.app_order, vec!["b", "a"]);
+
+    let mut g = Graph::new(layout);
+    g.replace_source("apps", vec![app("a", "Alpha", None), app("b", "Bravo", None), app("c", "Charlie", None), app("d", "Delta", None)]);
+    // Move unpinned "d" before "c" and verify it persists across JSON serialization.
+    g.move_app("d", 2);
+    assert_eq!(g.layout.app_order, vec!["b", "a", "d", "c"]);
+    assert_eq!(g.layout.pinned_apps, vec!["b", "a"]);
+
+    let saved_json = serde_json::to_string(&g.layout).unwrap();
+    let restored: Layout = serde_json::from_str(&saved_json).unwrap();
+    let mut g = Graph::new(restored);
+    g.replace_source("apps", vec![app("a", "Alpha", None), app("b", "Bravo", None), app("c", "Charlie", None), app("d", "Delta", None)]);
+    assert_eq!(
+        g.your_apps().iter().map(|it| it.id.as_str()).collect::<Vec<_>>(),
+        vec!["app:b", "app:a", "app:d", "app:c"]
+    );
+
+    // Hide "a" and move "c" before "d": "a" keeps its slot when unhidden.
+    g.hide("app:a");
+    g.move_app("c", 1);
+    assert_eq!(g.layout.app_order, vec!["b", "a", "c", "d"]);
+    g.unhide("app:a");
+    assert_eq!(
+        g.your_apps().iter().map(|it| it.id.as_str()).collect::<Vec<_>>(),
+        vec!["app:b", "app:a", "app:c", "app:d"]
+    );
+
+    // Newly installed apps append at the end A–Z without resetting saved order.
+    g.replace_source(
+        "apps",
+        vec![
+            app("a", "Alpha", None),
+            app("b", "Bravo", None),
+            app("c", "Charlie", None),
+            app("d", "Delta", None),
+            app("z", "Zeta", None),
+            app("e", "Echo", None),
+        ],
+    );
+    assert_eq!(
+        g.your_apps().iter().map(|it| it.id.as_str()).collect::<Vec<_>>(),
+        vec!["app:b", "app:a", "app:c", "app:d", "app:e", "app:z"]
+    );
+
+    // Uninstalled app "c" is cleaned from app_order, while empty source keeps saved order intact.
+    g.replace_source("apps", vec![app("a", "Alpha", None), app("b", "Bravo", None), app("d", "Delta", None)]);
+    assert_eq!(g.layout.app_order, vec!["b", "a", "d"]);
+    g.replace_source("apps", vec![]);
+    assert_eq!(g.layout.app_order, vec!["b", "a", "d"]);
+}
+
+#[test]
+fn pin_moves_to_front_section_and_unpin_keeps_position() {
+    let mut g = Graph::default();
+    g.replace_source("apps", vec![app("a", "Alpha", None), app("b", "Bravo", None), app("c", "Charlie", None), app("d", "Delta", None)]);
+    g.layout.app_order = vec!["a", "b", "c", "d"].into_iter().map(str::to_string).collect();
+    g.pin_app("c");
+    assert_eq!(g.layout.pinned_apps, vec!["c"]);
+    assert_eq!(g.layout.app_order, vec!["c", "a", "b", "d"]);
+    g.pin_app("d");
+    assert_eq!(g.layout.pinned_apps, vec!["c", "d"]);
+    assert_eq!(g.layout.app_order, vec!["c", "d", "a", "b"]);
+    g.unpin_app("c");
+    assert_eq!(g.layout.pinned_apps, vec!["d"]);
+    assert_eq!(g.layout.app_order, vec!["c", "d", "a", "b"]);
 }
 
 #[test]
 fn a_move_follows_the_row_as_shown_past_pins_of_missing_apps() {
     let mut g = Graph::default();
-    g.replace_source("apps", vec![app("a", "A", None), app("b", "B", None), app("c", "C", None)]);
     g.layout.pinned_apps = vec!["gone".into(), "a".into(), "b".into()];
+    g.layout.normalise();
+    g.replace_source("apps", vec![app("a", "A", None), app("b", "B", None), app("c", "C", None)]);
+    assert_eq!(g.layout.app_order, vec!["a", "b"]);
     g.move_app("a", 1);
     let shown: Vec<&str> = g.your_apps().iter().map(|it| it.id.as_str()).collect();
     assert_eq!(shown, vec!["app:b", "app:a", "app:c"]);
-    assert_eq!(g.layout.pinned_apps, vec!["b", "a", "gone"]);
+    assert_eq!(g.layout.app_order, vec!["b", "a", "c"]);
 }
 
 #[test]
