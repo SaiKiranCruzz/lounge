@@ -348,12 +348,12 @@ fun menuItemsFor(
         return items
     }
     if (isApp && rowId == "apps") {
-        if (isPinned) {
-            if (canMoveLeft) items += MenuItem(R.string.tile_menu_move_left, LoungeIcons.Move, onSelect = onMoveLeft)
-            if (canMoveRight) items += MenuItem(R.string.tile_menu_move_right, LoungeIcons.Move, onSelect = onMoveRight)
-            items += MenuItem(PinWords.UNPIN_APP, LoungeIcons.Pin, detail = PinWords.UNPIN_APP_DETAIL, onSelect = onUnpin)
+        if (canMoveLeft) items += MenuItem(R.string.tile_menu_move_left, LoungeIcons.Move, onSelect = onMoveLeft)
+        if (canMoveRight) items += MenuItem(R.string.tile_menu_move_right, LoungeIcons.Move, onSelect = onMoveRight)
+        items += if (isPinned) {
+            MenuItem(PinWords.UNPIN_APP, LoungeIcons.Pin, detail = PinWords.UNPIN_APP_DETAIL, onSelect = onUnpin)
         } else {
-            items += MenuItem(PinWords.PIN_APP, LoungeIcons.Pin, detail = PinWords.PIN_APP_DETAIL, onSelect = onPin)
+            MenuItem(PinWords.PIN_APP, LoungeIcons.Pin, detail = PinWords.PIN_APP_DETAIL, onSelect = onPin)
         }
     } else if (isApp && rowId == "allapps") {
         items += if (isPinned) {

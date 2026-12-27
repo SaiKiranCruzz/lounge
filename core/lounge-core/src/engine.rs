@@ -483,14 +483,11 @@ fn build_row(state: &State, index: &BuildIndex, row_id: &str, now: i64, config: 
             (t!("Continue watching"), TileKind::Landscape, RowSize::M, None, rest)
         }
         "apps" => {
-            // The row ends with the way to every app, and stands even with no pins and no recent
-            // apps, so that way is never lost.
-            let total = graph.every_app().len();
-            if total == 0 {
+            // Every installed non-hidden app (saved order first, then A–Z), with no All apps tile.
+            let tiles: Vec<Tile> = graph.your_apps().iter().map(|it| tile_for(graph, it, TileKind::AppBanner)).collect();
+            if tiles.is_empty() {
                 return None;
             }
-            let mut tiles: Vec<Tile> = graph.your_apps().iter().map(|it| tile_for(graph, it, TileKind::AppBanner)).collect();
-            tiles.push(all_apps_tile(total));
             return Some(Row { id: row_id.to_string(), title: t!("Your apps"), kind: TileKind::AppBanner, size: RowSize::M, badge: None, tiles, note: None });
         }
         "games" => (t!("Games"), TileKind::Landscape, RowSize::M, Some(Badge::Controller), graph.games()),

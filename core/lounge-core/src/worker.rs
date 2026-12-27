@@ -973,7 +973,14 @@ pub(crate) fn ingest_apps(inner: &Inner, apps: Vec<AppRecord>) -> Result<(), lou
         let state = &mut *state;
         let before: Vec<Vec<String>> = readers.iter().map(|id| crate::plugins::apps_on_tv(state, id)).collect();
         state.stored_rows.replace(&mut state.store, "apps", &rows, now_ms());
+        let order_before = state.graph.layout.app_order.clone();
         state.graph.replace_source("apps", items);
+        if state.graph.layout.app_order != order_before {
+            let layout = state.graph.layout.clone();
+            if let Err(e) = state.store.save_layout(&layout) {
+                tracing::error!("could not save pruned app order: {e}");
+            }
+        }
         // A name given while the apps were being read is put on now.
         state.graph.name_apps();
         match state.store.load_usage() {

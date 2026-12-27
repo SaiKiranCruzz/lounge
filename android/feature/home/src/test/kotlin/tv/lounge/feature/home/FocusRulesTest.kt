@@ -397,6 +397,37 @@ class FocusRulesTest {
     }
 
     @Test
+    fun unpinnedAppsInYourAppsOfferMoveLeftAndRight() {
+        val items = menuItemsFor(
+            tile = testTile("app:tv.a", "Alpha"),
+            rowId = "apps",
+            rowTitle = "Your apps",
+            isPinned = false,
+            canMoveLeft = true,
+            canMoveRight = true,
+            isStagePinned = false,
+            onHide = {},
+            onShow = {},
+            onHideAllFrom = {},
+            onHideRow = {},
+            onPin = {},
+            onUnpin = {},
+            onMoveLeft = {},
+            onMoveRight = {},
+            onPinStage = {},
+            onUnpinStage = {},
+            onAppInfo = {},
+            onUninstall = {},
+            onPlay = {},
+            onDismissNotice = {},
+            onGuide = {},
+        ).map { it.words ?: resources.getString(it.label) }
+        assertTrue("Move left" in items)
+        assertTrue("Move right" in items)
+        assertTrue(resources.getString(PinWords.PIN_APP) in items)
+    }
+
+    @Test
     fun forceStopWithoutPowerSetupSaysItIsNotConnected() = kotlinx.coroutines.runBlocking {
         val power = tv.lounge.power.PowerSetup(RuntimeEnvironment.getApplication())
         val said = forceStop(power, power.forceStop("tv.a", "Alpha")!!, resources, "Alpha")

@@ -327,6 +327,9 @@ impl Item {
 pub struct Layout {
     pub hidden: HashSet<String>,
     pub pinned_apps: Vec<String>,
+    /// Persistent order of apps in Your apps; remaining installed apps follow A–Z.
+    #[serde(default)]
+    pub app_order: Vec<String>,
     pub row_order: Vec<String>,
     pub stage_pins: Vec<String>,
     /// Notice tiles ("turn on TV listings") the user dismissed; they stay dismissed.
@@ -440,6 +443,7 @@ impl Default for Layout {
         Layout {
             hidden: HashSet::new(),
             pinned_apps: Vec::new(),
+            app_order: Vec::new(),
             row_order: Vec::new(),
             stage_pins: Vec::new(),
             dismissed_notices: HashSet::new(),
@@ -480,6 +484,10 @@ impl Layout {
         // are not there now, such as ones a plugin published once.
         self.row_order.truncate(MAX_ROW_ORDER);
         dedupe(&mut self.pinned_apps);
+        if self.app_order.is_empty() && !self.pinned_apps.is_empty() {
+            self.app_order = self.pinned_apps.clone();
+        }
+        dedupe(&mut self.app_order);
         dedupe(&mut self.stage_pins);
         let mut ids = HashSet::new();
         self.groups.retain_mut(|g| {
@@ -547,7 +555,12 @@ impl Graph {
     }
 
     /// Replace every item from `source` with `items`, keeping items from other sources.
+    /// When replacing a non-empty app list, drop uninstalled packages from `app_order`.
     pub fn replace_source(&mut self, source: &str, items: Vec<Item>) {
+        if source == "apps" && !items.is_empty() {
+            let installed: HashSet<&str> = items.iter().filter_map(Item::package).collect();
+            self.layout.app_order.retain(|p| installed.contains(p.as_str()));
+        }
         self.items.retain(|_, it| it.source != source);
         for it in items {
             self.items.insert(it.id.clone(), Box::new(it));
@@ -709,29 +722,76 @@ impl Graph {
     }
 
     pub fn pin_app(&mut self, package: &str) {
-        let p = package.to_string();
-        if !self.layout.pinned_apps.contains(&p) {
-            self.layout.pinned_apps.push(p);
+        if self.layout.app_order.is_empty() && !self.layout.pinned_apps.is_empty() {
+            self.layout.app_order = self.layout.pinned_apps.clone();
         }
+        let p = package.to_string();
+        if self.layout.pinned_apps.contains(&p) {
+            return;
+        }
+        self.layout.pinned_apps.push(p.clone());
+        // Place the newly pinned app at the end of the front pinned section without disturbing other order.
+        self.layout.app_order.retain(|x| x != &p);
+        let at = self
+            .layout
+            .app_order
+            .iter()
+            .rposition(|x| self.layout.pinned_apps.contains(x))
+            .map_or(0, |i| i + 1);
+        self.layout.app_order.insert(at, p);
     }
 
     pub fn unpin_app(&mut self, package: &str) {
+        if self.layout.app_order.is_empty() && !self.layout.pinned_apps.is_empty() {
+            self.layout.app_order = self.layout.pinned_apps.clone();
+        }
         self.layout.pinned_apps.retain(|p| p != package);
     }
 
-    /// Moves an app to `to_index` in Your apps as it is shown. The apps up to the last pinned or
-    /// moved one keep their places as pins; pins not shown now, such as an uninstalled app's, stay
-    /// at the end so they come back where they were left.
+    /// Moves any visible app (pinned or unpinned) to `to_index` in Your apps and persists the
+    /// full row order in `app_order` without pinning/unpinning anything. Hidden apps keep their
+    /// saved slots so unhiding restores their position.
     pub fn move_app(&mut self, package: &str, to_index: usize) {
-        let pins = &self.layout.pinned_apps;
-        let mut order: Vec<String> = self.your_apps().iter().filter_map(|it| it.id.strip_prefix("app:")).map(str::to_string).collect();
-        let stale: Vec<String> = pins.iter().filter(|p| *p != package && !order.contains(p)).cloned().collect();
-        order.retain(|p| p != package);
-        order.insert(to_index.min(order.len()), package.to_string());
-        let last = order.iter().rposition(|p| p == package || pins.contains(p)).unwrap_or(0);
-        order.truncate(last + 1);
-        order.extend(stale);
-        self.layout.pinned_apps = order;
+        let mut visible: Vec<String> = self
+            .your_apps()
+            .iter()
+            .filter_map(|it| it.id.strip_prefix("app:"))
+            .map(str::to_string)
+            .collect();
+        if !visible.iter().any(|p| p == package) {
+            return;
+        }
+        visible.retain(|p| p != package);
+        visible.insert(to_index.min(visible.len()), package.to_string());
+
+        let prev = if self.layout.app_order.is_empty() && !self.layout.pinned_apps.is_empty() {
+            self.layout.pinned_apps.clone()
+        } else {
+            std::mem::take(&mut self.layout.app_order)
+        };
+
+        let mut next = Vec::with_capacity(visible.len() + prev.len());
+        let mut vis_iter = visible.into_iter();
+        let mut stale = Vec::new();
+        let mut seen = HashSet::new();
+        for p in prev {
+            if !seen.insert(p.clone()) {
+                continue;
+            }
+            let id = format!("app:{p}");
+            if self.is_hidden(&id) {
+                next.push(p);
+            } else if self.get(&id).is_some_and(|it| it.kind == ItemKind::App) {
+                if let Some(v) = vis_iter.next() {
+                    next.push(v);
+                }
+            } else {
+                stale.push(p);
+            }
+        }
+        next.extend(vis_iter);
+        next.extend(stale);
+        self.layout.app_order = next;
     }
 
     /// A group by id.
@@ -843,27 +903,29 @@ impl Graph {
         self.get(&format!("app:{package}")).and_then(|it| it.own_title.as_deref())
     }
 
-    /// Apps the user pinned, in their order, then the most recently opened of the rest, as many
-    /// as the layout allows. Games keep to their own row. Without usage data the recent ones
-    /// are the first by name, so a new TV's row has something in it.
+    /// All installed non-hidden apps (including games): saved `app_order` first (falling back to
+    /// `pinned_apps` when `app_order` is empty), then remaining apps sorted A–Z with no duplicates.
     pub fn your_apps(&self) -> Vec<&Item> {
         let mut out: Vec<&Item> = Vec::new();
-        for p in &self.layout.pinned_apps {
+        let mut seen: HashSet<&str> = HashSet::new();
+        let saved = if self.layout.app_order.is_empty() && !self.layout.pinned_apps.is_empty() {
+            &self.layout.pinned_apps
+        } else {
+            &self.layout.app_order
+        };
+        for p in saved {
             if let Some(it) = self.get(&format!("app:{p}")) {
-                if !self.is_hidden(&it.id) {
+                if it.kind == ItemKind::App && !self.is_hidden(&it.id) && seen.insert(it.id.as_str()) {
                     out.push(it);
                 }
             }
         }
         let mut rest: Vec<&Item> = self.items()
-            .filter(|it| it.kind == ItemKind::App && !it.flags.is_game)
-            .filter(|it| !self.is_hidden(&it.id))
-            .filter(|it| !out.iter().any(|o| o.id == it.id))
+            .filter(|it| it.kind == ItemKind::App && !self.is_hidden(&it.id))
+            .filter(|it| seen.insert(it.id.as_str()))
             .collect();
-        // Apps with a banner first among those never opened, so a bare system app does not fill a
-        // new TV's row ahead of the streaming apps.
-        rest.sort_by_cached_key(|it| (std::cmp::Reverse(it.last_used_ms), !it.flags.has_banner, it.title.to_lowercase(), it.id.clone()));
-        out.extend(rest.into_iter().take(self.layout.recent_apps as usize));
+        rest.sort_by_cached_key(|it| (it.title.to_lowercase(), it.id.clone()));
+        out.extend(rest);
         out
     }
 
